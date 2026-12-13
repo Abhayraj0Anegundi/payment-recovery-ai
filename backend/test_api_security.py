@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +27,40 @@ class TestApiSecurity(unittest.TestCase):
             content_type="application/json",
         )
         self.assertEqual(response.status_code, 413)
+
+    def test_health_endpoint_initializes_a_synthetic_database_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "demo.db"
+            with patch.dict(app.config, {"DB_PATH": str(database_path)}):
+                client = app.test_client()
+                first = client.get("/health")
+                second = client.get("/health")
+
+                self.assertEqual(first.status_code, 200)
+                self.assertEqual(first.json, {"status": "ok", "database": "ok"})
+                self.assertEqual(second.status_code, 200)
+                self.assertTrue(database_path.exists())
+
+                connection = sqlite3.connect(database_path)
+                try:
+                    rows = connection.execute(
+                        "SELECT customer_name, customer_phone FROM transactions"
+                    ).fetchall()
+                finally:
+                    connection.close()
+
+                self.assertEqual(len(rows), 8)
+                self.assertTrue(all(name.startswith("Demo customer ") for name, _ in rows))
+                self.assertTrue(all(phone == "0000000000" for _, phone in rows))
+
+    def test_health_endpoint_reports_corrupt_database_as_unavailable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "corrupt.db"
+            database_path.write_text("not a sqlite database", encoding="utf-8")
+            with patch.dict(app.config, {"DB_PATH": str(database_path)}):
+                response = app.test_client().get("/health")
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json["database"], "unavailable")
 
     def test_api_does_not_enable_wildcard_cross_origin_access(self):
         response = app.test_client().options(
