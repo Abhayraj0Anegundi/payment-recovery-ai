@@ -62,6 +62,18 @@ class TestApiSecurity(unittest.TestCase):
                 self.assertEqual(response.status_code, 503)
                 self.assertEqual(response.json["database"], "unavailable")
 
+    def test_security_headers_are_present_on_health_response(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(app.config, {"DB_PATH": str(Path(directory) / "demo.db")}):
+                response = app.test_client().get("/health")
+                self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+                self.assertEqual(
+                    response.headers["Referrer-Policy"],
+                    "strict-origin-when-cross-origin",
+                )
+                self.assertIn("camera=()", response.headers["Permissions-Policy"])
+
     def test_api_does_not_enable_wildcard_cross_origin_access(self):
         response = app.test_client().options(
             "/api/metrics/summary",
@@ -155,6 +167,63 @@ class TestApiSecurity(unittest.TestCase):
                     response.json["error"],
                     "invalid Razorpay webhook signature",
                 )
+
+    def test_invalid_razorpay_signature_is_rejected_without_database_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "demo.db"
+            with patch.dict(app.config, {"DB_PATH": str(database_path)}):
+                with patch("api.verify_signature", return_value=False):
+                    response = app.test_client().post(
+                        "/api/webhook/razorpay",
+                        data='{"event":"payment_link.paid"}',
+                        content_type="application/json",
+                        headers={"X-Razorpay-Signature": "invalid", "x-razorpay-event-id": "evt-invalid"},
+                    )
+                self.assertEqual(response.status_code, 401)
+                self.assertFalse(database_path.exists())
+
+    def test_razorpay_webhook_requires_event_id_and_json_object(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "demo.db"
+            with patch.dict(app.config, {"DB_PATH": str(database_path)}):
+                with patch("api.verify_signature", return_value=True):
+                    missing_id = app.test_client().post(
+                        "/api/webhook/razorpay",
+                        data='{"event":"payment_link.paid"}',
+                        content_type="application/json",
+                        headers={"X-Razorpay-Signature": "valid"},
+                    )
+                    non_object = app.test_client().post(
+                        "/api/webhook/razorpay",
+                        data='["not", "an", "object"]',
+                        content_type="application/json",
+                        headers={
+                            "X-Razorpay-Signature": "valid",
+                            "x-razorpay-event-id": "evt-array",
+                        },
+                    )
+                self.assertEqual(missing_id.status_code, 400)
+                self.assertEqual(non_object.status_code, 400)
+                self.assertFalse(database_path.exists())
+
+    def test_signed_webhook_event_id_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "demo.db"
+            with patch.dict(app.config, {"DB_PATH": str(database_path)}):
+                with patch("api.verify_signature", return_value=True):
+                    client = app.test_client()
+                    headers = {
+                        "X-Razorpay-Signature": "valid",
+                        "x-razorpay-event-id": "evt-duplicate-test",
+                    }
+                    payload = {"event": "payment.authorized", "payload": {}}
+                    first = client.post("/api/webhook/razorpay", json=payload, headers=headers)
+                    second = client.post("/api/webhook/razorpay", json=payload, headers=headers)
+
+                self.assertEqual(first.status_code, 200)
+                self.assertEqual(first.json["status"], "ignored")
+                self.assertEqual(second.status_code, 200)
+                self.assertEqual(second.json["status"], "already_processed")
 
     def test_payment_failed_endpoint_rejects_non_object_json(self):
         response = app.test_client().post(
