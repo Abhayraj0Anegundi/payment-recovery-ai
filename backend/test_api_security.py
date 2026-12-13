@@ -94,3 +94,19 @@ def test_public_transaction_detail_redacts_customer_identifiers_and_free_text():
     assert "[redacted]" in serialized
 
     connection.close()
+
+
+
+def test_razorpay_shaped_payment_failed_event_requires_valid_signature(monkeypatch):
+    import api as api_module
+
+    monkeypatch.setattr(api_module, "verify_signature", lambda _body, _signature: False)
+    response = app.test_client().post(
+        "/api/webhook/payment-failed",
+        json={
+            "event": "payment.failed",
+            "payload": {"payment": {"entity": {"amount": 149900, "currency": "INR"}}},
+        },
+    )
+    assert response.status_code == 401
+    assert response.json["error"] == "invalid Razorpay webhook signature"
