@@ -1,5 +1,3 @@
-import pytest
-
 from api import app, _client_ip
 
 
