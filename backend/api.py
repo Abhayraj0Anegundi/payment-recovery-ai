@@ -127,6 +127,7 @@ def get_db():
     if "db" not in g:
         _ensure_database()
         g.db = sqlite3.connect(app.config["DB_PATH"])
+        g.db.execute("PRAGMA foreign_keys = ON")
         g.db.row_factory = sqlite3.Row
     return g.db
 
