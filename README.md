@@ -1,5 +1,7 @@
 # AI Revenue Recovery
 
+[![CI](https://github.com/Abhayraj0Anegundi/payment-recovery-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Abhayraj0Anegundi/payment-recovery-ai/actions/workflows/ci.yml)
+
 An applied-AI payment recovery workflow that combines deterministic decision-making, LLM-assisted explanations and customer messaging, Razorpay test-mode payment links, and an auditable transaction history.
 
 <p align="center">
