@@ -220,11 +220,33 @@ def webhook_payment_failed():
                      "Razorpay quota on this public demo. Try again shortly."
         }), 429
 
-    body = request.get_json(silent=True) or {}
+    raw_body = request.get_data(cache=True)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "request body must be a JSON object"}), 400
 
-    # Unwrap a Razorpay-shaped webhook if that's what was sent.
-    entity = body.get("payload", {}).get("payment", {}).get("entity")
-    source = entity if entity else body
+    # The simplified dashboard payload is a public demo action. A payload
+    # shaped like a real Razorpay payment.failed event must carry a valid
+    # provider signature; shape alone is never proof of origin.
+    payload = body.get("payload")
+    payment = payload.get("payment") if isinstance(payload, dict) else None
+    has_provider_shape = isinstance(payment, dict) and "entity" in payment
+    entity = payment.get("entity") if has_provider_shape else None
+    if has_provider_shape:
+        if not isinstance(entity, dict):
+            return jsonify({"error": "invalid Razorpay payment entity"}), 400
+        try:
+            signature_valid = verify_signature(
+                raw_body, request.headers.get("X-Razorpay-Signature")
+            )
+        except WebhookSecretNotConfigured:
+            return jsonify({
+                "error": "Razorpay webhook verification is not configured"
+            }), 503
+        if not signature_valid:
+            return jsonify({"error": "invalid Razorpay webhook signature"}), 401
+
+    source = entity if has_provider_shape else body
 
     customer_name = source.get("customer_name") or source.get("notes", {}).get("customer_name") or "Live Demo Customer"
     customer_phone = str(source.get("customer_phone") or source.get("contact") or "9999999999")
