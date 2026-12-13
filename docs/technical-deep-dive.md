@@ -84,12 +84,12 @@ or redeploys.
    independent random seeds; the ordering held in all 30. That doesn't make the
    *absolute* numbers real-world facts — it means the *relative pattern* the dashboard
    highlights isn't sampling noise.
-4. **The live deployment's transaction count will not exactly match the "92" cited
-   throughout this README.** Anyone who submits the Live Demo form on the live URL adds
-   a real, permanent row to that instance's database. The numbers below describe the
-   *committed* `recovery.db` in this repo, reproducible by running the project locally
-   without clicking anything write-triggering; the live site's numbers are expected to
-   drift upward from there, and are correct to do so.
+4. **The live deployment's transaction count will not exactly match the historical
+   "92" cited throughout this README.** The current app initializes eight synthetic
+   placeholder transactions on first use. Visitors can add demo rows through the public
+   write-enabled flows. The numbers below describe an earlier local `recovery.db`
+   snapshot, not the current live database. Render's free filesystem is ephemeral, so
+   live rows may disappear after a restart or redeploy.
 
 None of this is a late-discovered flaw — it's a direct consequence of building a batch
 demo without a live payments business generating real failure/recovery data, which no
@@ -422,8 +422,10 @@ config to get wrong.
 3. Deploy. The build step runs `npm run build` (frontend) then installs backend
    dependencies; the start command is
    `gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120 api:app`.
-4. `recovery.db` ships committed in the repo, so the deployed instance starts with the
-   exact same documented 92-transaction state — no separate seeding step needed.
+4. On first request, the API creates the SQLite schema and eight synthetic
+   placeholder transactions. Database files are ignored by Git and are not shipped.
+   Render's free filesystem is ephemeral, so the demo dataset can reset after a restart
+   or redeploy; use managed persistent storage before relying on retained records.
 
 **Rate limiting** on the two write endpoints (`/api/webhook/payment-failed`,
 `/api/transactions/<id>/respond`) — 10 requests/minute per visitor IP, enforced in
