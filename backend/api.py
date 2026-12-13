@@ -18,6 +18,7 @@ Usage:
 import argparse
 import os
 import random
+import re
 import sqlite3
 import threading
 import time
@@ -53,6 +54,19 @@ def _redact_known_values(value, private_values):
         candidate = str(private_value).strip() if private_value is not None else ""
         if len(candidate) >= 3:
             value = value.replace(candidate, "[redacted]")
+    # Free-text notes may contain contact details embedded in a longer
+    # sentence, so exact-value replacement alone is not sufficient.
+    value = re.sub(
+        r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+        "[redacted]",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"(?<!\w)\+?\d(?:[\s().-]*\d){9,}(?!\w)",
+        "[redacted]",
+        value,
+    )
     return value
 
 
