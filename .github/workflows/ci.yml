@@ -25,7 +25,7 @@ jobs:
 
       - name: Run classifier and decision tests
         working-directory: backend
-        run: python -m unittest test_classifier -v
+        run: python -m unittest test_classifier test_api_security -v
 
   frontend-build:
     name: Frontend production build
