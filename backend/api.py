@@ -45,6 +45,45 @@ app.config["DB_PATH"] = str(DEFAULT_DB_PATH)
 # Keep public demo requests bounded before JSON parsing or database writes.
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 
+# The public repository intentionally contains no SQLite databases. Create a
+# small, clearly synthetic demo dataset on first use instead of shipping
+# customer-like records or payment-link URLs in Git.
+_DB_INIT_LOCK = threading.Lock()
+_DEMO_SEED_ROWS = [
+    ("Demo customer 01", "0000000000", 149900, "INR", "bank_timeout", None, "netbanking"),
+    ("Demo customer 02", "0000000000", 99900, "INR", "card_declined", None, "card"),
+    ("Demo customer 03", "0000000000", 249900, "INR", "insufficient_funds", None, "upi"),
+    ("Demo customer 04", "0000000000", 199900, "INR", "3ds_dropoff", None, "card"),
+    ("Demo customer 05", "0000000000", 49900, "INR", "bank_timeout", None, "upi"),
+    ("Demo customer 06", "0000000000", 349900, "INR", "card_declined", None, "card"),
+    ("Demo customer 07", "0000000000", 299900, "INR", "insufficient_funds", None, "card"),
+    ("Demo customer 08", "0000000000", 59900, "INR", "3ds_dropoff", None, "card"),
+]
+
+
+def _ensure_database():
+    db_path = Path(app.config["DB_PATH"])
+    with _DB_INIT_LOCK:
+        if db_path.exists() and db_path.stat().st_size > 0:
+            return
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(str(db_path))
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.executescript(
+                (BACKEND_DIR / "schema.sql").read_text(encoding="utf-8")
+            )
+            with connection:
+                connection.executemany(
+                    """INSERT INTO transactions
+                       (customer_name, customer_phone, amount, currency,
+                        razorpay_failure_code, failure_note, original_payment_method)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    _DEMO_SEED_ROWS,
+                )
+        finally:
+            connection.close()
+
 
 def _redact_known_values(value, private_values):
     """Remove exact user-supplied identifiers before returning public demo data."""
@@ -86,9 +125,21 @@ def _public_transaction(transaction):
 
 def get_db():
     if "db" not in g:
+        _ensure_database()
         g.db = sqlite3.connect(app.config["DB_PATH"])
         g.db.row_factory = sqlite3.Row
     return g.db
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    """Render liveness/readiness probe; never returns database contents."""
+    try:
+        get_db().execute("SELECT 1").fetchone()
+    except sqlite3.Error:
+        app.logger.exception("Health check could not access the SQLite database")
+        return jsonify({"status": "error", "database": "unavailable"}), 503
+    return jsonify({"status": "ok", "database": "ok"}), 200
 
 
 @app.teardown_appcontext
