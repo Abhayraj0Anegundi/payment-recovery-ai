@@ -25,7 +25,6 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 from flask import Flask, jsonify, g, request, send_from_directory
-from flask_cors import CORS
 
 import re
 
@@ -40,9 +39,10 @@ DEFAULT_DB_PATH = BACKEND_DIR / "recovery.db"
 _REFERENCE_ID_RE = re.compile(r"txn(\d+)-attempt(\d+)")
 
 app = Flask(__name__)
-CORS(app)
 
 app.config["DB_PATH"] = str(DEFAULT_DB_PATH)
+# Keep public demo requests bounded before JSON parsing or database writes.
+app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 
 
 def get_db():
@@ -105,9 +105,12 @@ def _client_ip() -> str:
     # X-Forwarded-For, not request.remote_addr (which would just be the
     # proxy's own address, collapsing every visitor into one rate-limit
     # bucket). Falls back to remote_addr for local/direct requests.
-    forwarded = request.headers.get("X-Forwarded-For", "")
+    # A proxy appends the address it observed to X-Forwarded-For. Use the
+    # right-most entry: the left-most value can be supplied by the caller and
+    # must not let a visitor rotate identities to bypass the demo rate limit.
+    forwarded = request.access_route
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        return forwarded[-1].strip()
     return request.remote_addr or "unknown"
 
 

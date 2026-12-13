@@ -23,9 +23,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run classifier and decision tests
+      - name: Install backend dependencies
+        run: python -m pip install -r backend/requirements.txt
+
+      - name: Run classifier and API security tests
         working-directory: backend
-        run: python -m unittest test_classifier -v
+        run: python -m unittest test_classifier test_api_security -v
 
   frontend-build:
     name: Frontend production build
