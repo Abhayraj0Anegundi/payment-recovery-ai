@@ -101,12 +101,28 @@ def test_razorpay_shaped_payment_failed_event_requires_valid_signature(monkeypat
     import api as api_module
 
     monkeypatch.setattr(api_module, "verify_signature", lambda _body, _signature: False)
-    response = app.test_client().post(
-        "/api/webhook/payment-failed",
-        json={
+    client = app.test_client()
+    provider_payloads = [
+        {
             "event": "payment.failed",
             "payload": {"payment": {"entity": {"amount": 149900, "currency": "INR"}}},
         },
+        {
+            "event": "payment.failed",
+            "amount": 149900,
+            "payload": {"payment": {"entity": {}}},
+        },
+    ]
+    for payload in provider_payloads:
+        response = client.post("/api/webhook/payment-failed", json=payload)
+        assert response.status_code == 401
+        assert response.json["error"] == "invalid Razorpay webhook signature"
+
+
+def test_payment_failed_endpoint_rejects_non_object_json():
+    response = app.test_client().post(
+        "/api/webhook/payment-failed",
+        data='["not", "an", "object"]',
+        content_type="application/json",
     )
-    assert response.status_code == 401
-    assert response.json["error"] == "invalid Razorpay webhook signature"
+    assert response.status_code == 400
