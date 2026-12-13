@@ -102,6 +102,7 @@ This repository is a demonstration project, not a live payment-recovery service.
 - In that dataset, **6 payment links were created through Razorpay test mode** and **113 are explicitly disclosed mock links** after the test account's quota was reached.
 - The separate `recovery_real.db` dataset contains **18 transactions and 24 real Razorpay test-mode links**.
 - Razorpay test-mode activity is not a production payment or evidence of commercial recovery.
+- The dashboard's simplified `/api/webhook/payment-failed` request is a public demo trigger. Razorpay-shaped `payment.failed` events must include a valid `X-Razorpay-Signature`; the `/api/webhook/razorpay` receiver separately verifies signed `payment_link.paid` events.
 - The live demo is publicly accessible and its data can change as visitors use its write-enabled demo flows. Do not enter personal or payment information.
 
 These distinctions are intentional and are documented in the detailed project record.
