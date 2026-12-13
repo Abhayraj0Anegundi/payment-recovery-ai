@@ -8,6 +8,11 @@ An applied-AI payment recovery workflow that combines deterministic decision-mak
   <a href="https://payment-recovery-ai.onrender.com"><strong>Open the live demo →</strong></a>
 </p>
 
+> **Public demo:** no login or tenant isolation. Visitors share one SQLite database, and
+> demo write endpoints are publicly reachable with abuse throttling. Use synthetic inputs
+> only; never submit real customer, personal, or payment information. The free Render
+> filesystem is ephemeral, so demo records may reset after restarts or redeploys.
+
 <p align="center">
   <img src="docs/screenshots/01-landing-hero.png" width="820" alt="AI Revenue Recovery landing page and product overview">
 </p>
