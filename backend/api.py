@@ -136,7 +136,9 @@ def get_db():
 def health():
     """Render liveness/readiness probe; never returns database contents."""
     try:
-        get_db().execute("SELECT 1").fetchone()
+        connection = get_db()
+        connection.execute("PRAGMA quick_check").fetchone()
+        connection.execute("SELECT COUNT(*) FROM transactions").fetchone()
     except sqlite3.Error:
         app.logger.exception("Health check could not access the SQLite database")
         return jsonify({"status": "error", "database": "unavailable"}), 503
