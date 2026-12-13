@@ -45,6 +45,31 @@ app.config["DB_PATH"] = str(DEFAULT_DB_PATH)
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 
 
+def _redact_known_values(value, private_values):
+    """Remove exact user-supplied identifiers before returning public demo data."""
+    if not isinstance(value, str):
+        return value
+    for private_value in private_values:
+        candidate = str(private_value).strip() if private_value is not None else ""
+        if len(candidate) >= 3:
+            value = value.replace(candidate, "[redacted]")
+    return value
+
+
+def _public_transaction(transaction):
+    """Return a display-safe transaction and the values to redact from related text."""
+    public = dict(transaction)
+    private_values = [
+        public.get("customer_name"),
+        public.get("customer_phone"),
+        public.get("failure_note"),
+    ]
+    public["customer_name"] = f"Demo customer #{public['id']}"
+    public.pop("customer_phone", None)
+    public.pop("failure_note", None)
+    return public, private_values
+
+
 def get_db():
     if "db" not in g:
         g.db = sqlite3.connect(app.config["DB_PATH"])
@@ -124,9 +149,9 @@ def transactions():
     db = get_db()
     rows = db.execute(
         """
-        SELECT t.id, t.customer_name, t.customer_phone, t.amount, t.currency,
-               t.razorpay_failure_code, t.original_payment_method, t.status,
-               t.attempt_count, t.created_at,
+        SELECT t.id, t.customer_name, t.customer_phone, t.failure_note,
+               t.amount, t.currency, t.razorpay_failure_code,
+               t.original_payment_method, t.status, t.attempt_count, t.created_at,
                (SELECT root_cause FROM decisions d WHERE d.transaction_id = t.id
                 ORDER BY d.attempt_number DESC LIMIT 1) AS latest_cause,
                (SELECT strategy_chosen FROM decisions d WHERE d.transaction_id = t.id
@@ -139,7 +164,12 @@ def transactions():
         ORDER BY t.id
         """
     ).fetchall()
-    return jsonify([dict(r) for r in rows])
+    public_rows = []
+    for row in rows:
+        item, private_values = _public_transaction(row)
+        item["latest_message"] = _redact_known_values(item.get("latest_message"), private_values)
+        public_rows.append(item)
+    return jsonify(public_rows)
 
 
 @app.route("/api/transactions/<int:txn_id>")
@@ -437,7 +467,7 @@ def razorpay_webhook():
 
 
 def _load_transaction_detail(db, txn_id):
-    txn = db.execute("SELECT * FROM transactions WHERE id = ?", (txn_id,)).fetchone()
+    txn_row = db.execute("SELECT * FROM transactions WHERE id = ?", (txn_id,)).fetchone()
     decisions = db.execute(
         "SELECT * FROM decisions WHERE transaction_id = ? ORDER BY attempt_number", (txn_id,)
     ).fetchall()
@@ -450,12 +480,31 @@ def _load_transaction_detail(db, txn_id):
     audit = db.execute(
         "SELECT * FROM audit_log WHERE transaction_id = ? ORDER BY id", (txn_id,)
     ).fetchall()
+
+    public_txn, private_values = _public_transaction(txn_row)
+    public_decisions = [dict(row) for row in decisions]
+    public_messages = [dict(row) for row in messages]
+    public_audit = [dict(row) for row in audit]
+
+    for decision in public_decisions:
+        decision["reasoning_string"] = _redact_known_values(
+            decision.get("reasoning_string"), private_values
+        )
+    for message in public_messages:
+        message["message_text"] = _redact_known_values(
+            message.get("message_text"), private_values
+        )
+    for entry in public_audit:
+        entry["reasoning_string"] = _redact_known_values(
+            entry.get("reasoning_string"), private_values
+        )
+
     return {
-        "transaction": dict(txn),
-        "decisions": [dict(r) for r in decisions],
-        "messages": [dict(r) for r in messages],
+        "transaction": public_txn,
+        "decisions": public_decisions,
+        "messages": public_messages,
         "outcomes": [dict(r) for r in outcomes],
-        "audit_log": [dict(r) for r in audit],
+        "audit_log": public_audit,
     }
 
 
@@ -854,10 +903,14 @@ def messages_showcase():
     ).fetchall()
 
     by_cause = {}
-    for r in rows:
-        cause = r["root_cause"]
+    for row in rows:
+        cause = row["root_cause"]
         if cause not in by_cause:
-            by_cause[cause] = dict(r)
+            item = dict(row)
+            item["customer_name"] = f"Demo customer #{item['transaction_id']}"
+            private_values = [row["customer_name"]]
+            item["message_text"] = _redact_known_values(item.get("message_text"), private_values)
+            by_cause[cause] = item
 
     return jsonify(list(by_cause.values()))
 
