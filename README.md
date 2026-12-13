@@ -75,7 +75,7 @@ RAZORPAY_WEBHOOK_SECRET=your_razorpay_webhook_secret
 Run the classifier tests:
 
 ```bash
-py -3 -m unittest test_classifier -v
+py -3 -m unittest test_classifier test_api_security -v
 ```
 
 Start the API:
@@ -108,7 +108,7 @@ These distinctions are intentional and are documented in the detailed project re
 
 ## Verification
 
-The backend CI runs **40 Python unit tests** covering the deterministic classifier, fixed strategy table, three-attempt cap, confidence-based escalation, API privacy controls, webhook validation, database initialization and health checks. CI also builds the frontend with `npm ci`.
+The backend CI runs **44 Python unit tests** covering the deterministic classifier, fixed strategy table, three-attempt cap, confidence-based escalation, API privacy controls, webhook validation, database initialization and health checks. CI also builds the frontend with `npm ci`.
 
 ## Further documentation
 
