@@ -1,7 +1,19 @@
-backend/.env
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local environment and secrets
+.env
+backend/.env
+
+# Node
 node_modules/
+frontend/dist/
+
+# Local tooling and generated notes
 .claude/
 video_script.md
 video_script.pdf
