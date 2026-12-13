@@ -34,3 +34,63 @@ def test_api_does_not_enable_wildcard_cross_origin_access():
         },
     )
     assert "Access-Control-Allow-Origin" not in response.headers
+
+
+
+def test_public_transaction_detail_redacts_customer_identifiers_and_free_text():
+    import json
+    import sqlite3
+    from pathlib import Path
+
+    from api import _load_transaction_detail
+
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+    with connection:
+        cursor = connection.execute(
+            """INSERT INTO transactions
+               (customer_name, customer_phone, amount, currency,
+                razorpay_failure_code, failure_note, original_payment_method)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                "Riya Private",
+                "9876543210",
+                149900,
+                "INR",
+                "other",
+                "Contact Riya Private at riya@example.test",
+                "card",
+            ),
+        )
+        transaction_id = cursor.lastrowid
+        decision = connection.execute(
+            """INSERT INTO decisions
+               (transaction_id, attempt_number, root_cause, classification_method,
+                strategy_chosen, reasoning_string)
+               VALUES (?, 1, 'bank_timeout', 'rule', 'retry_same_method', ?)""",
+            (transaction_id, "Failure note: Contact Riya Private at riya@example.test"),
+        )
+        connection.execute(
+            """INSERT INTO messages (transaction_id, decision_id, message_text, payment_link)
+               VALUES (?, ?, ?, ?)""",
+            (transaction_id, decision.lastrowid, "Hello Riya Private, please retry.", "https://example.test/pay"),
+        )
+        connection.execute(
+            """INSERT INTO audit_log (transaction_id, actor, action, reasoning_string)
+               VALUES (?, 'system', 'webhook_received', ?)""",
+            (transaction_id, "Received for Riya Private: 9876543210"),
+        )
+
+    detail = _load_transaction_detail(connection, transaction_id)
+    serialized = json.dumps(detail)
+
+    assert detail["transaction"]["customer_name"] == f"Demo customer #{transaction_id}"
+    assert "customer_phone" not in detail["transaction"]
+    assert "failure_note" not in detail["transaction"]
+    assert "Riya Private" not in serialized
+    assert "9876543210" not in serialized
+    assert "riya@example.test" not in serialized
+    assert "[redacted]" in serialized
+
+    connection.close()
