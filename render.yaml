@@ -3,9 +3,10 @@ services:
     name: payment-recovery-ai
     runtime: python
     plan: free
+    healthCheckPath: /health
     rootDir: .
     buildCommand: >
-      cd frontend && npm install && npm run build &&
+      cd frontend && npm ci && npm run build &&
       cd ../backend && pip install -r requirements.txt
     # Deliberately 1 worker, not 2+: this app has two things that only work
     # correctly within a single process — the in-memory rate limiter

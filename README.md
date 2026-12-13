@@ -8,6 +8,11 @@ An applied-AI payment recovery workflow that combines deterministic decision-mak
   <a href="https://payment-recovery-ai.onrender.com"><strong>Open the live demo →</strong></a>
 </p>
 
+> **Public demo:** no login or tenant isolation. Visitors share one SQLite database, and
+> demo write endpoints are publicly reachable with abuse throttling. Use synthetic inputs
+> only; never submit real customer, personal, or payment information. The free Render
+> filesystem is ephemeral, so demo records may reset after restarts or redeploys.
+
 <p align="center">
   <img src="docs/screenshots/01-landing-hero.png" width="820" alt="AI Revenue Recovery landing page and product overview">
 </p>
@@ -75,13 +80,13 @@ RAZORPAY_WEBHOOK_SECRET=your_razorpay_webhook_secret
 Run the classifier tests:
 
 ```bash
-py -3 -m unittest test_classifier -v
+py -3 -m unittest test_classifier test_api_security -v
 ```
 
 Start the API:
 
 ```bash
-py -3 api.py --db recovery.db --port 5001
+py -3 api.py --db recovery.db --port 5001  # creates a local demo database on first request
 ```
 
 In a second terminal:
@@ -98,9 +103,8 @@ Open the local URL printed by Vite (normally `http://localhost:5173`). The dashb
 
 This repository is a demonstration project, not a live payment-recovery service.
 
-- The committed `recovery.db` dataset contains **92 transactions**. The recorded recovery outcomes are simulated; they are not measured customer behaviour or real recovered revenue.
-- In that dataset, **6 payment links were created through Razorpay test mode** and **113 are explicitly disclosed mock links** after the test account's quota was reached.
-- The separate `recovery_real.db` dataset contains **18 transactions and 24 real Razorpay test-mode links**.
+- SQLite database files are **not committed**. The API creates a local database from `schema.sql` on first use and inserts eight clearly synthetic demo transactions with placeholder contact values. Use `seed.py` when you want to generate a larger local batch.
+- Historical batch results described in the technical deep dive came from local datasets and are not bundled with the repository. Simulated customer responses are not measured customer behaviour or real recovered revenue.
 - Razorpay test-mode activity is not a production payment or evidence of commercial recovery.
 - The dashboard's simplified `/api/webhook/payment-failed` request is a public demo trigger. Razorpay-shaped `payment.failed` events must include a valid `X-Razorpay-Signature`; the `/api/webhook/razorpay` receiver separately verifies signed `payment_link.paid` events.
 - The live demo is publicly accessible and its data can change as visitors use its write-enabled demo flows. Do not enter personal or payment information.
@@ -109,7 +113,7 @@ These distinctions are intentional and are documented in the detailed project re
 
 ## Verification
 
-The backend includes **31 Python unit tests** for the deterministic classifier, fixed strategy table, three-attempt cap, confidence-based escalation and adaptive retry timing. The repository CI workflow runs these tests and builds the frontend.
+The backend CI runs **44 Python unit tests** covering the deterministic classifier, fixed strategy table, three-attempt cap, confidence-based escalation, API privacy controls, webhook validation, database initialization and health checks. CI also builds the frontend with `npm ci`.
 
 ## Further documentation
 

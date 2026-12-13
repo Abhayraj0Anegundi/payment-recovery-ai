@@ -45,6 +45,45 @@ app.config["DB_PATH"] = str(DEFAULT_DB_PATH)
 # Keep public demo requests bounded before JSON parsing or database writes.
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 
+# The public repository intentionally contains no SQLite databases. Create a
+# small, clearly synthetic demo dataset on first use instead of shipping
+# customer-like records or payment-link URLs in Git.
+_DB_INIT_LOCK = threading.Lock()
+_DEMO_SEED_ROWS = [
+    ("Demo customer 01", "0000000000", 149900, "INR", "bank_timeout", None, "netbanking"),
+    ("Demo customer 02", "0000000000", 99900, "INR", "card_declined", None, "card"),
+    ("Demo customer 03", "0000000000", 249900, "INR", "insufficient_funds", None, "upi"),
+    ("Demo customer 04", "0000000000", 199900, "INR", "3ds_dropoff", None, "card"),
+    ("Demo customer 05", "0000000000", 49900, "INR", "bank_timeout", None, "upi"),
+    ("Demo customer 06", "0000000000", 349900, "INR", "card_declined", None, "card"),
+    ("Demo customer 07", "0000000000", 299900, "INR", "insufficient_funds", None, "card"),
+    ("Demo customer 08", "0000000000", 59900, "INR", "3ds_dropoff", None, "card"),
+]
+
+
+def _ensure_database():
+    db_path = Path(app.config["DB_PATH"])
+    with _DB_INIT_LOCK:
+        if db_path.exists() and db_path.stat().st_size > 0:
+            return
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(str(db_path))
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.executescript(
+                (BACKEND_DIR / "schema.sql").read_text(encoding="utf-8")
+            )
+            with connection:
+                connection.executemany(
+                    """INSERT INTO transactions
+                       (customer_name, customer_phone, amount, currency,
+                        razorpay_failure_code, failure_note, original_payment_method)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    _DEMO_SEED_ROWS,
+                )
+        finally:
+            connection.close()
+
 
 def _redact_known_values(value, private_values):
     """Remove exact user-supplied identifiers before returning public demo data."""
@@ -86,9 +125,38 @@ def _public_transaction(transaction):
 
 def get_db():
     if "db" not in g:
+        _ensure_database()
         g.db = sqlite3.connect(app.config["DB_PATH"])
+        g.db.execute("PRAGMA foreign_keys = ON")
         g.db.row_factory = sqlite3.Row
     return g.db
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    """Render liveness/readiness probe; never returns database contents."""
+    try:
+        connection = get_db()
+        connection.execute("PRAGMA quick_check").fetchone()
+        connection.execute("SELECT COUNT(*) FROM transactions").fetchone()
+    except sqlite3.Error:
+        app.logger.exception("Health check could not access the SQLite database")
+        return jsonify({"status": "error", "database": "unavailable"}), 503
+    return jsonify({"status": "ok", "database": "ok"}), 200
+
+
+@app.after_request
+def add_security_headers(response):
+    """Apply conservative browser security headers to the API and static UI."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.is_secure or request.headers.get("X-Forwarded-Proto") == "https":
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
 
 
 @app.teardown_appcontext
@@ -358,8 +426,19 @@ def trigger_customer_response(txn_id):
     return jsonify(detail)
 
 
+_RAZORPAY_WEBHOOK_LOCK = threading.Lock()
+
+
 @app.route("/api/webhook/razorpay", methods=["POST"])
 def razorpay_webhook():
+    # The deployed service intentionally uses one Gunicorn worker. Serialize
+    # webhook handling so duplicate deliveries cannot race through the
+    # read-before-write idempotency check in separate request threads.
+    with _RAZORPAY_WEBHOOK_LOCK:
+        return _process_razorpay_webhook()
+
+
+def _process_razorpay_webhook():
     """
     Real Razorpay webhook receiver — genuinely different from
     /api/transactions/<id>/respond above, which is a presenter clicking a
@@ -372,18 +451,16 @@ def razorpay_webhook():
     webhook secret set in RAZORPAY_WEBHOOK_SECRET (backend/.env) matching
     what's configured there.
 
-    Verification, in order, each step logged to webhook_deliveries even on
-    failure so a rejected/forged delivery attempt is still auditable:
+    Verification and processing:
       1. HMAC-SHA256 signature over the raw body must match
-         X-Razorpay-Signature, using the shared webhook secret (see
-         razorpay_webhook.verify_signature). Reject with 401 if not --
-         this is a real cryptographic check, not a formality.
-      2. Event type must be one this pipeline understands
-         (payment_link.paid). Others are acknowledged 200 (per Razorpay's
-         own retry-avoidance guidance) but not processed.
-      3. x-razorpay-event-id must not have been processed before --
-         Razorpay retries webhook deliveries that don't get a fast 200,
-         so replays must not double-record a recovery.
+         X-Razorpay-Signature. Invalid signatures are rejected without
+         writing attacker-controlled payloads to the database.
+      2. x-razorpay-event-id is mandatory and must not have been processed
+         before. Webhook handling is serialized in this single-worker
+         deployment so duplicate deliveries cannot race the check.
+      3. Event type must be one this pipeline understands
+         (payment_link.paid). Other signed events are acknowledged 200
+         and recorded without being processed.
       4. The payment link's reference_id must parse back to a transaction
          this pipeline created and must currently be in status='contacted'
          -- an unrecognized or already-resolved reference_id is logged and
@@ -400,35 +477,32 @@ def razorpay_webhook():
     signature = request.headers.get("X-Razorpay-Signature")
     event_id = request.headers.get("x-razorpay-event-id", "")
 
-    db = get_db()
-
     try:
         sig_valid = verify_signature(raw_body, signature)
     except WebhookSecretNotConfigured as e:
-        # Distinct from an invalid signature: this is a deployment/config
-        # problem, not a forged request. 500, not 401, and logged as such.
+        # This is a deployment/configuration failure, not an invalid event.
         return jsonify({"error": str(e)}), 500
 
-    body = request.get_json(silent=True) or {}
-    event_type = body.get("event", "unknown")
-
+    # Reject unauthenticated deliveries without writing attacker-controlled
+    # payloads to SQLite. Otherwise an unsigned caller could grow the audit DB.
     if not sig_valid:
-        with db:
-            db.execute(
-                """INSERT OR IGNORE INTO webhook_deliveries
-                   (event_id, event_type, transaction_id, signature_valid, raw_payload)
-                   VALUES (?, ?, ?, 0, ?)""",
-                (event_id or f"unsigned-{os.urandom(4).hex()}", event_type, None, raw_body.decode("utf-8", "replace")),
-            )
-        # 401, not 200 -- an invalid signature is a real rejection, not
-        # something to acknowledge and move on from.
         return jsonify({"error": "invalid webhook signature"}), 401
 
+    if not event_id or len(event_id) > 200:
+        return jsonify({"error": "missing or invalid x-razorpay-event-id"}), 400
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "webhook body must be a JSON object"}), 400
+    event_type = body.get("event", "unknown")
+    db = get_db()
+
     # Signature is valid from here on -- this genuinely came from Razorpay
-    # (or someone with the webhook secret).
+    # (or someone with the webhook secret). The event ID is mandatory so
+    # retries can be deduplicated reliably.
     already_processed = db.execute(
         "SELECT 1 FROM webhook_deliveries WHERE event_id = ?", (event_id,)
-    ).fetchone() if event_id else None
+    ).fetchone()
 
     if already_processed:
         return jsonify({"status": "already_processed", "event_id": event_id}), 200
@@ -443,7 +517,19 @@ def razorpay_webhook():
             )
         return jsonify({"status": "ignored", "reason": f"event type '{event_type}' not handled"}), 200
 
-    entity = body.get("payload", {}).get("payment_link", {}).get("entity", {})
+    payload = body.get("payload")
+    payment_link = payload.get("payment_link") if isinstance(payload, dict) else None
+    entity = payment_link.get("entity") if isinstance(payment_link, dict) else None
+    if not isinstance(entity, dict):
+        with db:
+            db.execute(
+                """INSERT OR IGNORE INTO webhook_deliveries
+                   (event_id, event_type, transaction_id, signature_valid, raw_payload)
+                   VALUES (?, ?, NULL, 1, ?)""",
+                (event_id, event_type, raw_body.decode("utf-8", "replace")),
+            )
+        return jsonify({"status": "ignored", "reason": "payment_link entity is missing or invalid"}), 200
+
     reference_id = entity.get("reference_id", "") or ""
     match = _REFERENCE_ID_RE.search(reference_id)
 

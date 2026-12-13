@@ -9,6 +9,10 @@ venv/
 .env
 backend/.env
 
+# Local databases may contain customer-like records, payment links or webhook payloads.
+backend/*.db
+backend/*.db-*
+
 # Node
 node_modules/
 frontend/dist/

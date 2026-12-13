@@ -52,8 +52,16 @@ smoothly — is reported the way it actually happened.
 
 ## Read this first: what's real, what's simulated, and why
 
-Four things a reviewer should know before looking at any number below, stated plainly
+Five things a reviewer should know before looking at any number below, stated plainly
 instead of left to be discovered mid-review:
+
+**Current repository data-safety note:** SQLite database files are no longer committed.
+They contained customer-like contact fields and payment-link URLs, even though the batch
+generator uses synthetic records. The API now creates a local database from `schema.sql`
+and inserts eight clearly synthetic placeholder transactions on first use. Historical
+batch results below describe earlier local runs; they are not a downloadable dataset.
+The free Render filesystem is ephemeral, so live demo records may reset after restarts
+or redeploys.
 
 1. **113 of 119 payment links (≈95%) in `recovery.db` are disclosed mocks, not real
    Razorpay links.** Razorpay's test-mode API caps a business at 30 Payment Links,
@@ -76,12 +84,12 @@ instead of left to be discovered mid-review:
    independent random seeds; the ordering held in all 30. That doesn't make the
    *absolute* numbers real-world facts — it means the *relative pattern* the dashboard
    highlights isn't sampling noise.
-4. **The live deployment's transaction count will not exactly match the "92" cited
-   throughout this README.** Anyone who submits the Live Demo form on the live URL adds
-   a real, permanent row to that instance's database. The numbers below describe the
-   *committed* `recovery.db` in this repo, reproducible by running the project locally
-   without clicking anything write-triggering; the live site's numbers are expected to
-   drift upward from there, and are correct to do so.
+4. **The live deployment's transaction count will not exactly match the historical
+   "92" cited throughout this README.** The current app initializes eight synthetic
+   placeholder transactions on first use. Visitors can add demo rows through the public
+   write-enabled flows. The numbers below describe an earlier local `recovery.db`
+   snapshot, not the current live database. Render's free filesystem is ephemeral, so
+   live rows may disappear after a restart or redeploy.
 
 None of this is a late-discovered flaw — it's a direct consequence of building a batch
 demo without a live payments business generating real failure/recovery data, which no
@@ -95,8 +103,9 @@ assuming a reader has already seen this section.
 - Not a generic "your payment failed, please retry" bot.
 - Not an LLM that decides what to do. The LLM only **explains** an already-chosen
   strategy and **writes the copy** for it — never picks the strategy itself.
-- Not a cherry-picked demo subset. All metrics are computed live from the full
-  92-transaction batch, recomputed on every dashboard load, including the failure case.
+- Not a cherry-picked demo subset. The historical metrics below were computed live from a full
+  92-transaction batch. Current deployments start with synthetic demo rows and grow
+  as visitors use the write-enabled demo flows.
 
 ---
 
@@ -387,10 +396,12 @@ npm install
 npm run dev
 ```
 
-Open the printed `localhost` URL (default `http://localhost:5173`). To view the
-100%-real-links batch instead, point the API at the other DB:
+Open the printed `localhost` URL (default `http://localhost:5173`). To regenerate a
+separate historical-style batch, create a local database first:
 
 ```bash
+py -3 seed.py --count 18 --db recovery_real.db --seed 100
+py -3 pipeline.py --db recovery_real.db --seed 2
 py -3 api.py --db recovery_real.db --port 5001
 ```
 
@@ -411,8 +422,10 @@ config to get wrong.
 3. Deploy. The build step runs `npm run build` (frontend) then installs backend
    dependencies; the start command is
    `gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120 api:app`.
-4. `recovery.db` ships committed in the repo, so the deployed instance starts with the
-   exact same documented 92-transaction state — no separate seeding step needed.
+4. On first request, the API creates the SQLite schema and eight synthetic
+   placeholder transactions. Database files are ignored by Git and are not shipped.
+   Render's free filesystem is ephemeral, so the demo dataset can reset after a restart
+   or redeploy; use managed persistent storage before relying on retained records.
 
 **Rate limiting** on the two write endpoints (`/api/webhook/payment-failed`,
 `/api/transactions/<id>/respond`) — 10 requests/minute per visitor IP, enforced in
@@ -444,8 +457,8 @@ automated requests fired faster than a person would click.
 
 **A consequence worth stating plainly**: once deployed, the transaction count is no
 longer only something *you* change — anyone with the URL who submits the Live Demo form
-adds a real, permanent row. This is treated the same way as the Refresh-button disclosure
-above: honestly labeled as live/growing, not frozen at 92, and not a bug.
+adds a row to the current instance's SQLite database. On Render's free filesystem,
+those rows are not guaranteed to survive a restart or redeploy.
 
 ---
 
@@ -455,7 +468,8 @@ above: honestly labeled as live/growing, not frozen at 92, and not a bug.
 **plus 2 additional transactions (#96, #129)** added afterward via the dashboard's own
 Live Demo form and resolved through the same real pipeline — 92 total. Metrics below are
 pulled live from `GET /api/metrics/summary` and `/api/metrics/by-cause` against the
-committed `recovery.db` — reproducible by running the dashboard yourself.
+historical local `recovery.db` snapshot. The SQLite files are intentionally not included
+in the current repository; regenerate them with `seed.py` and `pipeline.py`.
 
 | Metric | Value |
 |---|---|
@@ -542,9 +556,8 @@ GROUP BY action;
 -- payment_link_mocked | 113
 ```
 
-**A second, 100%-real batch (`recovery_real.db`)** exists to fully close this gap rather
-than just disclose it — a smaller batch run against a second Razorpay test account with a
-clean 30-link quota:
+**A second, historical 100%-real batch (`recovery_real.db`)** was run against a second
+Razorpay test account with a clean 30-link quota. The database is not bundled in Git;
 
 ```bash
 py -3 seed.py --count 18 --db recovery_real.db --seed 100
@@ -566,9 +579,8 @@ then correctly escalated with no link created on attempt 3 — see transaction #
 | Needs human | 5 |
 | Real payment links | 24 / 24 (100%) |
 
-Run the dashboard against either database via `py -3 api.py --db recovery.db` (full-scale,
-honestly-disclosed batch) or `py -3 api.py --db recovery_real.db` (smaller, zero-mock
-batch) — same API, same frontend, just point it at the DB you want to show.
+To recreate either batch locally, run the relevant `seed.py` and `pipeline.py` commands
+above, then point `api.py` at that local database. Do not commit the generated database.
 
 ### Revenue impact — money, not just percentages
 
@@ -764,7 +776,8 @@ backend/
   classifier.py        — rule-based cause/strategy lookup + low-confidence
                           auto-escalation override (pure functions)
   adaptive.py           — quartile-derived retry-delay timing (never touches strategy)
-  test_classifier.py   — unit tests (31 tests)
+  test_classifier.py   — classifier and decision-table unit tests
+  test_api_security.py — API, privacy, webhook and deployment-security tests
   stability_check.py   — 30-seed re-run proving the recovery-rate ordering
                           isn't a lucky single sample (see "Read this first")
   gemini_client.py     — the 2 narrow Gemini prompts + JSON parsing/fallback
@@ -773,8 +786,7 @@ backend/
   pipeline.py          — batch orchestrator, 3-attempt loop, audit logging
   api.py               — Flask API; metrics endpoints read-only, plus write
                           endpoints for the Live Demo (real webhook + response)
-  recovery.db          — full ~92-txn batch (6 real + 113 disclosed-mock links)
-  recovery_real.db     — 18-txn batch, 24/24 links genuinely real, 0 mocked
+  (SQLite databases are generated locally and ignored by Git)
 frontend/
   src/
     api.js                        — thin fetch wrapper
@@ -817,15 +829,11 @@ py -3 api.py --db recovery.db --host 0.0.0.0 --port 5001
 
 ### Two demo artifacts, two different stories
 
-- **`recovery.db`** — the full ~92-transaction batch, computed with honest metrics at
-  real scale. 6 real links + the rest disclosed mocks (see
-  [The Razorpay quota story](#the-razorpay-quota-story-told-plainly)). This is the number
-  to cite for "recovery rate," "per-cause breakdown," and "avg attempts to recovery" —
-  it's the one with enough volume for those to mean something statistically.
-- **`recovery_real.db`** — an 18-transaction batch where literally every payment link is
-  real, verifiable in the Razorpay test dashboard, with no mocking anywhere in the trail.
-  This is the one to point to if asked "is any of this faked" — the answer for this batch
-  is no, provably.
+- **Historical 92-transaction run** — the full batch used for the reported recovery,
+  per-cause and average-attempt metrics. It was a local dataset and is not shipped.
+- **Historical 18-transaction test-mode run** — all 24 links were created through the
+  Razorpay test API. Its SQLite database is also not shipped. Test-mode links are not
+  production payments or evidence of commercial recovery.
 
 Nothing about the pipeline logic differs between them — same code, same decision table,
 same audit contract. Only which Razorpay account (and therefore how much real quota) was
